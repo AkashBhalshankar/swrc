@@ -1,0 +1,16 @@
+# secrets and local data
+api/.env
+api/srwc.db
+*.db
+.env*
+
+# dependencies and builds
+api/.venv/
+__pycache__/
+web/node_modules/
+web/.next/
+web/next-env.d.ts
+
+# LiveKit server binary (download per README)
+livekit/*.exe
+livekit/*.zip

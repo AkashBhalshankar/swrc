@@ -22,7 +22,18 @@ function JoinRoom() {
   const [exists, setExists] = useState<boolean | null>(null);
 
   useEffect(() => {
-    setName(localStorage.getItem("guest_name") ?? "");
+    queueMicrotask(() => {
+      setName(localStorage.getItem("guest_name") ?? "");
+      try {
+        const saved = JSON.parse(sessionStorage.getItem("srwc_guest_join") ?? "null") as { room?: string; name?: string; passcode?: string } | null;
+        if (saved?.room === room) {
+          setName(saved.name ?? "");
+          setPasscode(saved.passcode ?? "");
+        }
+      } catch {
+        sessionStorage.removeItem("srwc_guest_join");
+      }
+    });
     call(`/api/rooms/${room}`, "")
       .then(() => setExists(true))
       .catch(() => setExists(false));
@@ -38,6 +49,7 @@ function JoinRoom() {
       setConn(
         await requestToken(session, { room, passcode, name }, () => setWaiting(true)),
       );
+      sessionStorage.removeItem("srwc_guest_join");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed");
       setBusy(false);
@@ -59,10 +71,10 @@ function JoinRoom() {
   }
 
   return (
-    <main className="flex flex-1 items-center justify-center bg-[#FAF7F0] p-4">
+    <main className="flex min-h-[100dvh] flex-1 items-center justify-center bg-[#FAF7F0] p-3 sm:p-4">
       <form
         onSubmit={join}
-        className="w-full max-w-sm space-y-3 rounded-2xl bg-white p-6 shadow"
+        className="w-full max-w-sm space-y-4 rounded-3xl border border-neutral-200 bg-white p-5 text-neutral-800 shadow-[0_20px_60px_rgba(31,77,58,0.12)] sm:p-7"
       >
         <h1 className="text-2xl font-bold text-[#1F4D3A]">
           SRWC Meeting
@@ -70,6 +82,7 @@ function JoinRoom() {
             Shalom Revival Worship Center
           </span>
         </h1>
+        <p className="rounded-xl border border-[#7FC4A0]/40 bg-[#edf7f1] px-3 py-2 text-sm text-[#163d30]">Joining as a guest · no account required</p>
         {exists === false ? (
           <p className="text-[#A32D2D]">Meeting not found.</p>
         ) : (
@@ -97,10 +110,14 @@ function JoinRoom() {
             )}
             <button
               disabled={busy}
-              className="w-full rounded-lg bg-[#1F4D3A] py-2 font-semibold text-white hover:bg-[#3E8B67] disabled:opacity-50"
+              className="min-h-12 w-full rounded-xl bg-[#163d30] py-2 font-semibold text-white shadow-md hover:bg-[#2c7354] disabled:opacity-50"
             >
               {busy ? t("Joining…") : t("Join")}
             </button>
+            <details className="rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-3 text-sm">
+              <summary className="cursor-pointer font-semibold text-[#1F4D3A]">Need help joining?</summary>
+              <ol className="mt-2 list-decimal space-y-1 pl-5 text-neutral-600"><li>Enter the name others should see.</li><li>Use the passcode shared by the church.</li><li>Allow microphone and camera access when asked.</li></ol>
+            </details>
           </>
         )}
       </form>

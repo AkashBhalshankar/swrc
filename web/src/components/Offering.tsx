@@ -39,11 +39,11 @@ export function OfferingCard({ bare = false }: { bare?: boolean }) {
 
   if (bare) return body;
   return (
-    <details className="w-full max-w-sm rounded-2xl bg-white p-4 text-neutral-800 shadow">
-      <summary className="cursor-pointer font-semibold text-[#1F4D3A]">
-        🙏 {t("Give offering")}
-      </summary>
+    <section className="w-full rounded-3xl border border-neutral-200 bg-white p-5 text-neutral-800 shadow-[0_8px_30px_rgba(31,77,58,0.06)] sm:p-6">
+      <p className="text-sm font-semibold uppercase tracking-[0.14em] text-[#3E8B67]">Giving</p>
+      <h3 className="mt-1 text-xl font-bold text-[#1F4D3A]">🙏 {t("Give offering")}</h3>
+      <p className="mt-1 text-sm text-neutral-600">Use any UPI application to give securely.</p>
       {body}
-    </details>
+    </section>
   );
 }

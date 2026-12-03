@@ -2,73 +2,53 @@ import datetime as dt
 import hashlib
 import hmac
 import json
-import os
 import secrets
 import sqlite3
 import time
 
 import jwt as pyjwt
-from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from livekit import api
-from pydantic import BaseModel
+from app.config import (
+    LIVEKIT_API_KEY as LK_KEY,
+    LIVEKIT_API_SECRET as LK_SECRET,
+    LIVEKIT_URL as LK_URL,
+    MAIN_PASSCODE,
+    MAIN_ROOM,
+    ROLES,
+    SESSION_SECRET,
+    STAFF_ROLES as STAFF,
+    UPI_ID,
+)
+from app.database import db, initialize_database
+from app.schemas import (
+    AdmitReq,
+    AnnounceReq,
+    ApprovalReq,
+    HostReq,
+    JoinBreakoutReq,
+    LoginReq,
+    MicsReq,
+    NewMeetingReq,
+    OpenBreakoutReq,
+    PasswordChangeReq,
+    PasswordResetReq,
+    PollReq,
+    PrayerReq,
+    RecordReq,
+    RoleReq,
+    ScheduleReq,
+    SettingsReq,
+    SignupReq,
+    SongReq,
+    SpeakReq,
+    TokenReq,
+    UpiReq,
+    VoteReq,
+)
 
-load_dotenv()
-
-LK_KEY = os.getenv("LIVEKIT_API_KEY", "devkey")
-LK_SECRET = os.getenv("LIVEKIT_API_SECRET", "secret")
-LK_URL = os.getenv("LIVEKIT_URL", "ws://localhost:7880")
-MAIN_ROOM = os.getenv("MAIN_ROOM", "srwc-main")
-MAIN_PASSCODE = os.getenv("MAIN_PASSCODE", "1234")
-SESSION_SECRET = os.getenv("SESSION_SECRET", "dev-session-secret-change-me")
-DB_PATH = os.getenv("DB_PATH", os.path.join(os.path.dirname(__file__), "srwc.db"))
-ROLES = ("admin", "pastor", "singer", "lyrics", "member")
-
-def db() -> sqlite3.Connection:
-    c = sqlite3.connect(DB_PATH)
-    c.row_factory = sqlite3.Row
-    return c
-
-
-with db() as _c:
-    _c.execute(
-        """CREATE TABLE IF NOT EXISTS users(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL,
-            phone TEXT NOT NULL UNIQUE,
-            pw_hash TEXT NOT NULL,
-            role TEXT NOT NULL DEFAULT 'member'
-        )"""
-    )
-    _c.execute(
-        """CREATE TABLE IF NOT EXISTS songs(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            title TEXT NOT NULL,
-            lang TEXT NOT NULL DEFAULT 'te',
-            body TEXT NOT NULL
-        )"""
-    )
-    _c.execute(
-        """CREATE TABLE IF NOT EXISTS attendance(
-            room TEXT NOT NULL, day TEXT NOT NULL, key TEXT NOT NULL,
-            name TEXT NOT NULL, role TEXT NOT NULL, joined_at TEXT NOT NULL,
-            PRIMARY KEY(room, day, key)
-        )"""
-    )
-    _c.execute(
-        """CREATE TABLE IF NOT EXISTS prayers(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL DEFAULT '',
-            text TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            done INTEGER NOT NULL DEFAULT 0
-        )"""
-    )
-    _c.execute("CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-    _c.execute(
-        "CREATE TABLE IF NOT EXISTS meetings(room TEXT PRIMARY KEY, passcode TEXT NOT NULL)"
-    )
+initialize_database()
 
 
 def room_passcode(room: str) -> str | None:
@@ -132,23 +112,36 @@ def current_user(authorization: str = Header(default="")) -> sqlite3.Row:
         u = c.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
     if not u:
         raise HTTPException(401, "Login required")
+    if not u["approved"]:
+        raise HTTPException(403, "Account access is suspended")
     return u
 
 
 def admin_user(u: sqlite3.Row = Depends(current_user)) -> sqlite3.Row:
+    if u["must_change_password"]:
+        raise HTTPException(403, "Change your temporary password first")
     if u["role"] != "admin":
         raise HTTPException(403, "Admin only")
     return u
 
 
 def staff_user(u: sqlite3.Row = Depends(current_user)) -> sqlite3.Row:
+    if u["must_change_password"]:
+        raise HTTPException(403, "Change your temporary password first")
     if u["role"] not in ("admin", "lyrics"):
         raise HTTPException(403, "Lyrics team only")
     return u
 
 
 def user_out(u: sqlite3.Row) -> dict:
-    return {"id": u["id"], "name": u["name"], "phone": u["phone"], "role": u["role"]}
+    return {
+        "id": u["id"],
+        "name": u["name"],
+        "phone": u["phone"],
+        "role": u["role"],
+        "approved": bool(u["approved"]),
+        "must_change_password": bool(u["must_change_password"]),
+    }
 
 
 app = FastAPI(title="SRWC Meeting API")
@@ -158,36 +151,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-
-class SignupReq(BaseModel):
-    name: str
-    phone: str
-    password: str
-
-
-class LoginReq(BaseModel):
-    phone: str
-    password: str
-
-
-class TokenReq(BaseModel):
-    passcode: str = ""
-    room: str | None = None
-    name: str = ""  # guests only
-
-
-class NewMeetingReq(BaseModel):
-    passcode: str = ""
-
-
-class RoleReq(BaseModel):
-    role: str
-
-
-class HostReq(BaseModel):
-    room: str
-    identity: str | None = None
 
 
 @app.get("/api/health")
@@ -206,12 +169,25 @@ def signup(req: SignupReq):
         first = c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
         try:
             cur = c.execute(
-                "INSERT INTO users(name,phone,pw_hash,role) VALUES(?,?,?,?)",
-                (name, phone, hash_pw(req.password), "admin" if first else "member"),
+                """INSERT INTO users(
+                    name,phone,pw_hash,role,approved,must_change_password
+                ) VALUES(?,?,?,?,?,0)""",
+                (
+                    name,
+                    phone,
+                    hash_pw(req.password),
+                    "admin" if first else "member",
+                    1 if first else 0,
+                ),
             )
         except sqlite3.IntegrityError:
             raise HTTPException(409, "Phone already registered")
         u = c.execute("SELECT * FROM users WHERE id=?", (cur.lastrowid,)).fetchone()
+    if not u["approved"]:
+        return {
+            "pending": True,
+            "message": "Account created. An administrator must approve it before you can log in.",
+        }
     return {"session": make_session(u["id"]), "user": user_out(u)}
 
 
@@ -224,13 +200,58 @@ def login(req: LoginReq, request: Request):
     if not u or not check_pw(req.password, u["pw_hash"]):
         record_fail(key)
         raise HTTPException(401, "Wrong phone or password")
+    if not u["approved"]:
+        raise HTTPException(403, "Your account is waiting for administrator approval")
     fails.pop(key, None)
+    agent = request.headers.get("user-agent", "").lower()
+    device = (
+        "Android"
+        if "android" in agent
+        else "iPhone/iPad"
+        if "iphone" in agent or "ipad" in agent
+        else "Windows"
+        if "windows" in agent
+        else "Mac"
+        if "macintosh" in agent
+        else "Browser"
+    )
+    with db() as c:
+        c.execute(
+            "INSERT INTO login_events(user_id,name,role,device,logged_at) VALUES(?,?,?,?,?)",
+            (u["id"], u["name"], u["role"], device, ist_now().strftime("%Y-%m-%d %H:%M")),
+        )
     return {"session": make_session(u["id"]), "user": user_out(u)}
 
 
 @app.get("/api/me")
 def me(u: sqlite3.Row = Depends(current_user)):
     return user_out(u)
+
+
+@app.get("/api/login-events")
+def login_events(_: sqlite3.Row = Depends(admin_user)):
+    with db() as c:
+        rows = c.execute(
+            "SELECT id,user_id,name,role,device,logged_at FROM login_events ORDER BY id DESC LIMIT 100"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+@app.post("/api/password/change")
+def change_password(req: PasswordChangeReq, u: sqlite3.Row = Depends(current_user)):
+    if not check_pw(req.current_password, u["pw_hash"]):
+        raise HTTPException(400, "Current password is incorrect")
+    if len(req.new_password) < 8:
+        raise HTTPException(400, "New password must be at least 8 characters")
+    if req.current_password == req.new_password:
+        raise HTTPException(400, "Choose a different password")
+    with db() as c:
+        c.execute(
+            "UPDATE users SET pw_hash=?, must_change_password=0 WHERE id=?",
+            (hash_pw(req.new_password), u["id"]),
+        )
+        updated = c.execute("SELECT * FROM users WHERE id=?", (u["id"],)).fetchone()
+    return {"user": user_out(updated)}
 
 
 def optional_user(authorization: str = Header(default="")) -> sqlite3.Row | None:
@@ -249,13 +270,21 @@ def room_info(room: str):
     return {"room": room}
 
 
-STAFF = ("admin", "pastor", "singer", "lyrics")
 room_state: dict[str, dict] = {}  # room -> {"locked": bool, "waiting": bool}
 pending: dict[str, dict] = {}  # request id -> waiting-room entry
 
 
 def state_of(room: str) -> dict:
-    return room_state.setdefault(room, {"locked": False, "waiting": False, "recording": False, "mics_locked": False})
+    return room_state.setdefault(
+        room,
+        {
+            "locked": False,
+            "waiting": False,
+            "recording": False,
+            "mics_locked": False,
+            "spotlight": "",
+        },
+    )
 
 
 def ist_now() -> dt.datetime:
@@ -274,7 +303,10 @@ def mic_allowed(room: str, identity: str, role: str) -> bool:
 
 
 def mint(room: str, identity: str, name: str, role: str) -> dict:
-    sources = ["camera", "microphone", "screen_share", "screen_share_audio"]
+    # Guests and members can use camera/microphone; presentation is staff-only.
+    sources = ["camera", "microphone"]
+    if role in STAFF:
+        sources.extend(["screen_share", "screen_share_audio"])
     if not mic_allowed(room, identity, role):
         sources = ["camera"]
     jwt = (
@@ -325,6 +357,8 @@ def token(req: TokenReq, request: Request, u: sqlite3.Row | None = Depends(optio
             raise HTTPException(403, "Wrong passcode")
         fails.pop(key, None)
     if u:
+        if u["must_change_password"]:
+            raise HTTPException(403, "Change your temporary password before joining")
         role = u["role"]
         identity, name = f"{role}:u{u['id']}", u["name"]
     else:
@@ -361,17 +395,6 @@ def wait_status(rid: str):
     return {"status": "waiting"}
 
 
-class SettingsReq(BaseModel):
-    room: str
-    locked: bool | None = None
-    waiting: bool | None = None
-
-
-class AdmitReq(BaseModel):
-    rid: str
-    allow: bool
-
-
 @app.post("/api/host/settings")
 async def host_settings(req: SettingsReq, _: sqlite3.Row = Depends(admin_user)):
     st = state_of(req.room)
@@ -383,6 +406,8 @@ async def host_settings(req: SettingsReq, _: sqlite3.Row = Depends(admin_user)):
             for p in pending.values():
                 if p["room"] == req.room and p["status"] == "waiting":
                     p["status"] = "admitted"
+    if "spotlight" in req.model_fields_set:
+        st["spotlight"] = req.spotlight or ""
     lk = lk_client()
     try:
         await lk.room.update_room_metadata(
@@ -433,6 +458,66 @@ def new_meeting(req: NewMeetingReq, _: sqlite3.Row = Depends(admin_user)):
     return {"room": room, "passcode": passcode}
 
 
+@app.get("/api/schedule")
+def meeting_schedule():
+    with db() as c:
+        rows = c.execute(
+            "SELECT id,title,room,starts_at,duration_minutes FROM scheduled_meetings ORDER BY starts_at LIMIT 100"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+@app.get("/api/schedule/admin")
+def admin_meeting_schedule(_: sqlite3.Row = Depends(admin_user)):
+    with db() as c:
+        rows = c.execute(
+            "SELECT id,title,room,passcode,starts_at,duration_minutes FROM scheduled_meetings ORDER BY starts_at LIMIT 100"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+@app.post("/api/schedule")
+def schedule_meeting(req: ScheduleReq, u: sqlite3.Row = Depends(admin_user)):
+    title = req.title.strip()[:120]
+    starts_at = req.starts_at.strip()[:32]
+    if not title or "T" not in starts_at:
+        raise HTTPException(400, "Title and start time are required")
+    if req.duration_minutes < 15 or req.duration_minutes > 480:
+        raise HTTPException(400, "Duration must be between 15 and 480 minutes")
+    if req.repeat_weeks not in (1, 4, 8, 12):
+        raise HTTPException(400, "Repeat must be once, 4, 8, or 12 weeks")
+    try:
+        first_start = dt.datetime.fromisoformat(starts_at)
+    except ValueError:
+        raise HTTPException(400, "Enter a valid start time")
+    passcode = req.passcode.strip() or f"{secrets.randbelow(10000):04d}"
+    created = []
+    with db() as c:
+        for week in range(req.repeat_weeks):
+            room = "m-" + secrets.token_urlsafe(6)
+            occurrence = (first_start + dt.timedelta(weeks=week)).isoformat(timespec="minutes")
+            c.execute("INSERT INTO meetings(room,passcode) VALUES(?,?)", (room, passcode))
+            cursor = c.execute(
+                """INSERT INTO scheduled_meetings(
+                    title,room,passcode,starts_at,duration_minutes,created_by
+                ) VALUES(?,?,?,?,?,?)""",
+                (title, room, passcode, occurrence, req.duration_minutes, u["id"]),
+            )
+            created.append({"id": cursor.lastrowid, "title": title, "room": room, "passcode": passcode, "starts_at": occurrence, "duration_minutes": req.duration_minutes})
+    return {**created[0], "meetings": created}
+
+
+@app.post("/api/schedule/{schedule_id}/delete")
+def delete_scheduled_meeting(schedule_id: int, _: sqlite3.Row = Depends(admin_user)):
+    with db() as c:
+        row = c.execute("SELECT room FROM scheduled_meetings WHERE id=?", (schedule_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Scheduled meeting not found")
+        c.execute("DELETE FROM scheduled_meetings WHERE id=?", (schedule_id,))
+        c.execute("DELETE FROM meetings WHERE room=?", (row["room"],))
+    return {"ok": True}
+
+
 @app.get("/api/users")
 def users(_: sqlite3.Row = Depends(admin_user)):
     with db() as c:
@@ -448,6 +533,35 @@ def set_role(uid: int, req: RoleReq, a: sqlite3.Row = Depends(admin_user)):
         raise HTTPException(400, "Cannot demote yourself")
     with db() as c:
         c.execute("UPDATE users SET role=? WHERE id=?", (req.role, uid))
+    return {"ok": True}
+
+
+@app.post("/api/users/{uid}/approval")
+def set_approval(uid: int, req: ApprovalReq, a: sqlite3.Row = Depends(admin_user)):
+    if uid == a["id"] and not req.approved:
+        raise HTTPException(400, "Cannot suspend your own account")
+    with db() as c:
+        cur = c.execute(
+            "UPDATE users SET approved=? WHERE id=?", (int(req.approved), uid)
+        )
+    if cur.rowcount == 0:
+        raise HTTPException(404, "User not found")
+    return {"ok": True}
+
+
+@app.post("/api/users/{uid}/password")
+def reset_password(uid: int, req: PasswordResetReq, a: sqlite3.Row = Depends(admin_user)):
+    if uid == a["id"]:
+        raise HTTPException(400, "Use Account settings to change your own password")
+    if len(req.new_password) < 8:
+        raise HTTPException(400, "Temporary password must be at least 8 characters")
+    with db() as c:
+        cur = c.execute(
+            "UPDATE users SET pw_hash=?, must_change_password=1 WHERE id=?",
+            (hash_pw(req.new_password), uid),
+        )
+    if cur.rowcount == 0:
+        raise HTTPException(404, "User not found")
     return {"ok": True}
 
 
@@ -489,10 +603,16 @@ async def remove(req: HostReq, _: sqlite3.Row = Depends(admin_user)):
     return {"ok": True}
 
 
-class SongReq(BaseModel):
-    title: str
-    lang: str = "te"
-    body: str
+@app.post("/api/host/end")
+async def end_meeting(req: HostReq, _: sqlite3.Row = Depends(admin_user)):
+    lk = lk_client()
+    try:
+        await lk.room.delete_room(api.DeleteRoomRequest(room=req.room))
+    finally:
+        await lk.aclose()
+    room_state.pop(req.room, None)
+    granted.pop(req.room, None)
+    return {"ok": True}
 
 
 @app.get("/api/songs")
@@ -521,10 +641,6 @@ def del_song(sid: int, _: sqlite3.Row = Depends(staff_user)):
     return {"ok": True}
 
 
-class AnnounceReq(BaseModel):
-    text: str = ""
-
-
 @app.get("/api/announcement")
 def get_announcement():
     with db() as c:
@@ -544,11 +660,6 @@ def set_announcement(req: AnnounceReq, _: sqlite3.Row = Depends(admin_user)):
 
 
 egress_ids: dict[str, str] = {}
-
-
-class RecordReq(BaseModel):
-    room: str
-    on: bool
 
 
 @app.post("/api/host/record")
@@ -612,17 +723,6 @@ async def mute_audio(lk, room: str, p) -> None:
             )
 
 
-class MicsReq(BaseModel):
-    room: str
-    locked: bool
-
-
-class SpeakReq(BaseModel):
-    room: str
-    identity: str
-    allow: bool
-
-
 @app.post("/api/host/mics")
 async def host_mics(req: MicsReq, _: sqlite3.Row = Depends(admin_user)):
     st = state_of(req.room)
@@ -684,14 +784,11 @@ async def host_speak(req: SpeakReq, _: sqlite3.Row = Depends(admin_user)):
 
 
 def clergy_user(u: sqlite3.Row = Depends(current_user)) -> sqlite3.Row:
+    if u["must_change_password"]:
+        raise HTTPException(403, "Change your temporary password first")
     if u["role"] not in ("admin", "pastor"):
         raise HTTPException(403, "Pastor or admin only")
     return u
-
-
-class PrayerReq(BaseModel):
-    name: str = ""
-    text: str
 
 
 @app.post("/api/prayers")
@@ -731,15 +828,11 @@ def prayer_delete(pid: int, _: sqlite3.Row = Depends(clergy_user)):
     return {"ok": True}
 
 
-class UpiReq(BaseModel):
-    upi_id: str
-
-
 @app.get("/api/upi")
 def get_upi():
     with db() as c:
         r = c.execute("SELECT value FROM kv WHERE key='upi_id'").fetchone()
-    return {"upi_id": r["value"] if r else os.getenv("UPI_ID", "srwc@upi")}  # placeholder
+    return {"upi_id": r["value"] if r else UPI_ID}
 
 
 @app.post("/api/upi")
@@ -791,15 +884,6 @@ def poll_out(room: str, identity: str) -> dict | None:
     }
 
 
-class PollReq(BaseModel):
-    question: str
-    options: list[str]
-
-
-class VoteReq(BaseModel):
-    option: int
-
-
 @app.get("/api/poll")
 def poll_get(me: LkIdentity = Depends(lk_identity)):
     return {"poll": poll_out(me.room, me.identity)}
@@ -843,15 +927,6 @@ def poll_close(me: LkIdentity = Depends(lk_identity)):
 
 # --- breakout (prayer) rooms: separate LiveKit rooms named <base>__b<n> ---
 breakouts: dict[str, dict] = {}  # base room -> {"count": int, "assign": {identity: n}}
-
-
-class OpenBreakoutReq(BaseModel):
-    count: int
-    assign: bool = False
-
-
-class JoinBreakoutReq(BaseModel):
-    n: int
 
 
 @app.get("/api/breakout")

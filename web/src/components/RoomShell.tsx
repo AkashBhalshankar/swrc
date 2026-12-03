@@ -99,9 +99,9 @@ function PreJoinCheck({
     } disabled:opacity-40`;
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-[#FAF7F0] p-4 text-neutral-800">
-      <div className="w-full max-w-md space-y-4 rounded-2xl bg-white p-6 shadow">
-        <h1 className="text-xl font-bold text-[#1F4D3A]">{t("Check before joining")}</h1>
+    <main className="flex min-h-[100dvh] items-center justify-center bg-[#FAF7F0] p-3 text-neutral-800 sm:p-4">
+      <div className="w-full max-w-md space-y-4 rounded-3xl border border-neutral-200 bg-white p-4 shadow-[0_20px_60px_rgba(31,77,58,0.12)] sm:p-6">
+        <div><p className="text-sm font-semibold uppercase tracking-[0.14em] text-[#3E8B67]">Device check</p><h1 className="mt-1 text-2xl font-bold text-[#1F4D3A]">{t("Check before joining")}</h1></div>
         <div className="flex aspect-video items-center justify-center overflow-hidden rounded-xl bg-[#161A18]">
           {camOn && hasCam ? (
             <video ref={videoRef} autoPlay muted playsInline className="h-full w-full -scale-x-100 object-cover" />
@@ -115,7 +115,7 @@ function PreJoinCheck({
             <div className="h-full bg-[#3E8B67] transition-[width]" style={{ width: `${micOn ? level : 0}%` }} />
           </div>
         </div>
-        <div className="flex gap-2">
+        <div className="grid grid-cols-2 gap-2">
           <button className={tog(camOn)} disabled={!hasCam} onClick={() => setCamOn(!camOn)}>
             {camOn ? t("Camera on") : t("Camera off")}
           </button>
@@ -124,15 +124,15 @@ function PreJoinCheck({
           </button>
         </div>
         <p className="text-sm text-neutral-600">{note}</p>
-        <div className="flex gap-2">
+        <div className="grid grid-cols-[1fr_auto] gap-2">
           <button
-            className="flex-1 rounded-lg bg-[#1F4D3A] py-2 font-semibold text-white hover:bg-[#3E8B67]"
+            className="min-h-11 flex-1 rounded-xl bg-[#163d30] py-2 font-semibold text-white shadow-sm hover:bg-[#2c7354]"
             onClick={join}
           >
             {t("Join now")}
           </button>
           <button
-            className="rounded-lg border border-[#A32D2D] px-4 py-2 text-[#A32D2D]"
+            className="min-h-11 rounded-xl border border-[#A32D2D]/50 bg-white px-4 py-2 font-semibold text-[#A32D2D] hover:bg-red-50"
             onClick={onCancel}
           >
             {t("Cancel")}
@@ -154,6 +154,7 @@ export default function RoomShell({
 }) {
   const [cur, setCur] = useState<Conn>(conn);
   const [choice, setChoice] = useState<{ video: boolean; audio: boolean } | null>(null);
+  const [roomError, setRoomError] = useState("");
   const roomOptions = useMemo(
     () => ({ adaptiveStream: true, dynacast: true, publishDefaults: { simulcast: true } }),
     [],
@@ -162,7 +163,7 @@ export default function RoomShell({
   if (!choice) return <PreJoinCheck onJoin={setChoice} onCancel={onLeave} />;
 
   return (
-    <div className="h-screen bg-[#161A18]" data-lk-theme="default">
+    <div className="h-[100svh] bg-[#161A18]" data-lk-theme="default">
       <LiveKitRoom
         key={cur.room}
         serverUrl={cur.url}
@@ -171,9 +172,14 @@ export default function RoomShell({
         video={choice.video}
         audio={choice.audio}
         options={roomOptions}
-        onError={() => {}}
+        onError={(error) => setRoomError(error.message || "Unable to connect to the meeting server")}
         onDisconnected={onLeave}
       >
+        {roomError && (
+          <div className="absolute inset-x-4 top-4 z-[60] rounded-xl bg-[#A32D2D] px-4 py-3 text-center text-sm font-semibold text-white shadow-lg" role="alert">
+            Meeting connection failed: {roomError}
+          </div>
+        )}
         <Meeting
           room={cur.room}
           role={cur.role}

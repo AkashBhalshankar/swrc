@@ -28,10 +28,10 @@ export function PrayerBox() {
   }
 
   return (
-    <details className="w-full max-w-sm rounded-2xl bg-white p-4 text-neutral-800 shadow">
-      <summary className="cursor-pointer font-semibold text-[#1F4D3A]">
-        🙏 {t("Prayer request")}
-      </summary>
+    <section className="w-full rounded-3xl border border-neutral-200 bg-white p-5 text-neutral-800 shadow-[0_8px_30px_rgba(31,77,58,0.06)] sm:p-6">
+      <p className="text-sm font-semibold uppercase tracking-[0.14em] text-[#3E8B67]">Pastoral care</p>
+      <h3 className="mt-1 text-xl font-bold text-[#1F4D3A]">🙏 {t("Prayer request")}</h3>
+      <p className="mt-1 text-sm text-neutral-600">Share your request privately with the church prayer team.</p>
       <form onSubmit={send} className="mt-3 space-y-2">
         <input
           className={input}
@@ -50,11 +50,11 @@ export function PrayerBox() {
         />
         {err && <p className="text-sm text-[#A32D2D]">{err}</p>}
         {msg && <p className="text-sm text-[#3E8B67]">{msg}</p>}
-        <button className="w-full rounded-lg bg-[#1F4D3A] py-2 font-semibold text-white hover:bg-[#3E8B67]">
+        <button className="min-h-11 w-full rounded-xl bg-[#163d30] py-2 font-semibold text-white shadow-sm hover:bg-[#2c7354]">
           {t("Send")}
         </button>
       </form>
-    </details>
+    </section>
   );
 }
 
@@ -91,7 +91,7 @@ export function PrayerList({ session }: { session: string }) {
           {items.map((p) => (
             <li
               key={p.id}
-              className={`rounded-lg bg-white p-2 text-xs ${p.done ? "opacity-50" : ""}`}
+              className={`rounded-lg bg-white p-2 text-xs text-neutral-800 ${p.done ? "opacity-50" : ""}`}
             >
               <p className="whitespace-pre-line">{p.text}</p>
               <p className="mt-1 text-neutral-500">

@@ -11,9 +11,9 @@ export default function Prefs() {
   }, []);
 
   const b =
-    "rounded-full border border-[#1F4D3A] bg-white/90 px-2.5 py-1 text-xs font-semibold text-[#1F4D3A] shadow hover:bg-[#1F4D3A] hover:text-white";
+    "grid min-h-10 min-w-10 place-items-center rounded-xl border border-white/30 bg-white/95 px-3 py-2 text-sm font-semibold text-[#1F4D3A] shadow-sm backdrop-blur transition hover:bg-[#edf7f1]";
   return (
-    <div className="prefs fixed right-2 top-2 z-50 flex gap-1.5">
+    <div className="prefs fixed right-2 top-2 z-[90] flex gap-1 rounded-2xl bg-[#163d30]/90 p-1 shadow-lg backdrop-blur">
       <button className={b} onClick={() => setLang(lang === "en" ? "te" : "en")}>
         {lang === "en" ? "తెలుగు" : "English"}
       </button>

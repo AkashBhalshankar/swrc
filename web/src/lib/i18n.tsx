@@ -72,9 +72,11 @@ export function PrefsProvider({ children }: { children: React.ReactNode }) {
   const [dark, setDark] = useState(false);
 
   useEffect(() => {
-    setLang(localStorage.getItem("lang") === "te" ? "te" : "en");
-    setLarge(localStorage.getItem("large") === "1");
-    setDark(localStorage.getItem("dark") === "1");
+    queueMicrotask(() => {
+      setLang(localStorage.getItem("lang") === "te" ? "te" : "en");
+      setLarge(localStorage.getItem("large") === "1");
+      setDark(localStorage.getItem("dark") === "1");
+    });
   }, []);
 
   useEffect(() => {

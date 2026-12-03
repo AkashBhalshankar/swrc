@@ -43,7 +43,6 @@ export function BiblePanel({ canShow }: { canShow: boolean }) {
       setEn(e[chapter - 1] ?? []);
       setTe(t[chapter - 1] ?? []);
     });
-    setCur(null);
     return () => {
       dead = true;
     };
@@ -75,7 +74,7 @@ export function BiblePanel({ canShow }: { canShow: boolean }) {
   }
 
   const sel =
-    "rounded border border-white/20 bg-[#161A18] px-2 py-1 text-sm text-white";
+    "min-h-11 w-full rounded-xl border border-[#68736d] bg-[#111512] px-3 py-2 text-base text-white shadow-sm outline-none focus:border-[#7FC4A0] focus:ring-2 focus:ring-[#7FC4A0]/30";
   const btn =
     "rounded-lg bg-[#1F4D3A] px-3 py-1.5 text-sm text-white hover:bg-[#3E8B67] disabled:opacity-40";
 
@@ -95,11 +94,14 @@ export function BiblePanel({ canShow }: { canShow: boolean }) {
         ))}
       </div>
 
-      <div className="flex gap-2">
+      <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-2">
+        <label className="min-w-0 text-sm font-semibold text-neutral-200">Book
         <select
-          className={`${sel} flex-1`}
+          aria-label="Bible book"
+          className={`${sel} mt-1`}
           value={bookId}
           onChange={(e) => {
+            show(null);
             setBookId(e.target.value);
             setChapter(1);
           }}
@@ -109,16 +111,21 @@ export function BiblePanel({ canShow }: { canShow: boolean }) {
               {lang === "te" ? b.te : b.en}
             </option>
           ))}
-        </select>
+        </select></label>
+        <label className="text-sm font-semibold text-neutral-200">Chapter
         <select
-          className={sel}
+          aria-label="Bible chapter"
+          className={`${sel} mt-1`}
           value={chapter}
-          onChange={(e) => setChapter(Number(e.target.value))}
+          onChange={(e) => {
+            show(null);
+            setChapter(Number(e.target.value));
+          }}
         >
           {Array.from({ length: book?.chapters ?? 1 }, (_, i) => i + 1).map((c) => (
             <option key={c}>{c}</option>
           ))}
-        </select>
+        </select></label>
       </div>
 
       {canShow && (

@@ -42,3 +42,12 @@ Until then the button shows "Recording service unavailable".
 Run the FastAPI test suite from the project root:
 
 `cd api; .\.venv\Scripts\python.exe -m pytest -q`
+
+## Production checklist
+
+- Set `ENVIRONMENT=production`; startup will reject default secrets, insecure LiveKit URLs, weak main passcodes, and non-HTTPS origins.
+- Use a trusted HTTPS certificate and configure LiveKit TURN/TLS before allowing public traffic.
+- Set `ALLOWED_ORIGINS` to the exact public HTTPS web origin.
+- Back up SQLite with `cd api; .\.venv\Scripts\python.exe backup.py`; backups are written to `api/backups/` by default.
+- Monitor `/api/health/ready`; it verifies that the API and database are ready.
+- Inform participants before recording and define who can access and delete recordings.

@@ -19,6 +19,32 @@ body {
   text-rendering: optimizeLegibility;
 }
 
+body.srwc-dashboard-active .prefs {
+  display: none;
+}
+
+/* Mobile should scroll like an installed app without exposing browser scroll rails. */
+@media (max-width: 1023px) {
+  html,
+  body {
+    overscroll-behavior: none;
+  }
+
+  html,
+  body,
+  body * {
+    scrollbar-width: none;
+  }
+
+  html::-webkit-scrollbar,
+  body::-webkit-scrollbar,
+  body *::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+}
+
 button,
 a,
 summary,
@@ -195,6 +221,26 @@ html[data-theme="dark"] main img {
   color: #211c0e;
 }
 
+/* Keep selected meeting controls readable regardless of Tailwind utility order. */
+.meeting-shell .srwc-control-active,
+.meeting-shell .srwc-control-active:hover,
+.meeting-shell .srwc-control-active:focus-visible {
+  background: #e8f4ed !important;
+  color: #163d30 !important;
+}
+
+.meeting-shell .srwc-control-active svg {
+  color: #163d30 !important;
+}
+
+.meeting-shell .srwc-choice-active,
+.meeting-shell .srwc-choice-active:hover,
+.meeting-shell .srwc-choice-active:focus-visible {
+  border-color: #f2e3b3 !important;
+  background: #f2e3b3 !important;
+  color: #211c0e !important;
+}
+
 @keyframes srwc-reaction-in {
   0% {
     opacity: 0;
@@ -256,12 +302,15 @@ html[data-theme="dark"] main img {
     display: none;
   }
 
-  [data-lk-theme="default"] .meeting-stage .lk-participant-media-video {
-    object-fit: contain;
-    background: #000;
+  [data-lk-theme="default"] .srwc-core-controls .lk-button[data-lk-source="screen_share"] {
+    display: none;
   }
 
   [data-lk-theme="default"] .meeting-stage .lk-grid-layout {
-    padding: 0.35rem;
+    padding: 0.4rem;
+  }
+
+  [data-lk-theme="default"] .meeting-stage .lk-participant-tile {
+    border-radius: 0.75rem;
   }
 }

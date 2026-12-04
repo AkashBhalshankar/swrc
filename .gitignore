@@ -3,6 +3,9 @@ api/.env
 api/srwc.db
 *.db
 .env*
+!.env.example
+!api/.env.example
+api/backups/
 
 # dependencies and builds
 api/.venv/

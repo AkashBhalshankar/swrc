@@ -69,7 +69,7 @@ export default function Meeting({ room, role, session, token, onSwitch }: Props)
   const [layout, setLayout] = useState<MeetingLayout>("auto");
   const [pinnedIdentity, setPinnedIdentity] = useState("");
   const participants = useParticipants();
-  const { localParticipant } = useLocalParticipant();
+  const { localParticipant, isMicrophoneEnabled, isCameraEnabled } = useLocalParticipant();
   const activeSpeakers = useSpeakingParticipants();
   const { quality: connectionQuality } = useConnectionQualityIndicator({ participant: localParticipant });
   const tracks = useTracks(
@@ -90,6 +90,8 @@ export default function Meeting({ room, role, session, token, onSwitch }: Props)
   const [transcript, setTranscript] = useState<{ at: Date; name: string; text: string }[]>([]);
   const [backgroundBlur, setBackgroundBlur] = useState(false);
   const [localRecording, setLocalRecording] = useState(false);
+  const [hostNotice, setHostNotice] = useState("");
+  const [mutingAll, setMutingAll] = useState(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const recognitionActiveRef = useRef(false);
   const captionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -237,6 +239,7 @@ export default function Meeting({ room, role, session, token, onSwitch }: Props)
       window.alert("Local recording is not supported by this browser.");
       return;
     }
+    if (!window.confirm("Start recording? Confirm that everyone has been informed and has consented where required.")) return;
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
       const recorder = new MediaRecorder(stream, MediaRecorder.isTypeSupported("video/webm;codecs=vp9,opus") ? { mimeType: "video/webm;codecs=vp9,opus" } : undefined);
@@ -249,12 +252,14 @@ export default function Meeting({ room, role, session, token, onSwitch }: Props)
         anchor.click();
         URL.revokeObjectURL(anchor.href);
         setLocalRecording(false);
+        void localParticipant.setAttributes({ recording: "0" });
       };
       stream.getVideoTracks()[0].addEventListener("ended", () => { if (recorder.state !== "inactive") recorder.stop(); });
       recordingStreamRef.current = stream;
       recorderRef.current = recorder;
       recorder.start(1000);
       setLocalRecording(true);
+      void localParticipant.setAttributes({ recording: "1" });
     } catch {
       setLocalRecording(false);
     }
@@ -301,7 +306,7 @@ export default function Meeting({ room, role, session, token, onSwitch }: Props)
   );
 
   async function host(path: string, identity?: string) {
-    await fetch(`${API}/api/host/${path}`, {
+    const response = await fetch(`${API}/api/host/${path}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -309,6 +314,22 @@ export default function Meeting({ room, role, session, token, onSwitch }: Props)
       },
       body: JSON.stringify({ room, identity }),
     });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.detail || "Host action failed");
+    return data;
+  }
+
+  async function muteEveryone() {
+    setMutingAll(true);
+    setHostNotice("");
+    try {
+      const result = await host("mute-all") as { muted?: number };
+      setHostNotice(result.muted ? `Muted and locked ${result.muted} microphone${result.muted === 1 ? "" : "s"}.` : "Microphones are locked; nobody can unmute.");
+    } catch (error) {
+      setHostNotice(error instanceof Error ? error.message : "Unable to mute everyone.");
+    } finally {
+      setMutingAll(false);
+    }
   }
 
   useEffect(() => {
@@ -365,6 +386,7 @@ export default function Meeting({ room, role, session, token, onSwitch }: Props)
   }
 
   const hands = participants.filter((p) => p.attributes?.hand === "1");
+  const recordingVisible = localRecording || participants.some((p) => p.attributes?.recording === "1");
   const qualityLabel =
     connectionQuality === ConnectionQuality.Poor
       ? "Poor connection"
@@ -381,7 +403,7 @@ export default function Meeting({ room, role, session, token, onSwitch }: Props)
         : "bg-white/10 text-white";
   const controlButton =
     "inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-[#2a302d] px-3 py-2 text-sm font-semibold text-white transition hover:bg-[#3a433f] focus:outline-none focus:ring-2 focus:ring-[#7FC4A0] sm:px-4";
-  const activeControl = "bg-[#e8f4ed] text-[#1F4D3A] hover:bg-white";
+  const activeControl = "srwc-control-active";
   const menuItem =
     "flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-white hover:bg-white/10";
 
@@ -394,8 +416,8 @@ export default function Meeting({ room, role, session, token, onSwitch }: Props)
   const panelTitle = panel === "chat" ? "Meeting chat" : panel === "people" ? "People" : panel === "bible" ? "Bible" : panel === "whiteboard" ? "Whiteboard" : panel === "rooms" ? "Prayer rooms" : panel === "poll" ? "Poll" : panel === "offering" ? "Offering" : panel === "lyrics" ? "Lyrics" : panel === "host" ? "Host controls" : "";
 
   return (
-    <div className="meeting-shell relative flex h-full flex-col overflow-hidden bg-[#111512] text-white">
-      <header className="flex min-h-14 items-center justify-between gap-2 border-b border-white/10 bg-[#171c19] px-2 py-2 sm:gap-3 sm:px-4">
+    <div className="meeting-shell relative flex h-full min-h-0 flex-col overflow-hidden bg-[#0b0d0c] text-white">
+      <header className="flex min-h-14 shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-[#0b0d0c] px-2 py-2 sm:gap-3 sm:bg-[#171c19] sm:px-4">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#1F4D3A] text-lg">✝</div>
           <div className="min-w-0">
@@ -403,9 +425,9 @@ export default function Meeting({ room, role, session, token, onSwitch }: Props)
             <p className="truncate text-xs text-neutral-400">{room}</p>
           </div>
         </div>
-        <div className="flex min-w-0 items-center justify-end gap-1 overflow-x-auto text-xs sm:gap-2">
+        <div className="flex min-w-0 items-center justify-end gap-1 overflow-hidden text-xs sm:gap-2">
           <span className={`min-w-7 shrink-0 rounded-full px-2.5 py-1 text-center font-semibold sm:min-w-36 ${qualityTone}`} title={qualityLabel}>▮▮▮ <span className="hidden sm:inline">{qualityLabel}</span></span>
-          {rs.recording && <span className="shrink-0 rounded-full bg-[#A32D2D] px-2.5 py-1 font-semibold">● Recording</span>}
+          {(rs.recording || recordingVisible) && <span className="shrink-0 rounded-full bg-[#A32D2D] px-2.5 py-1 font-semibold">● Recording</span>}
           {rs.mics_locked && !isAdmin && <span className="hidden shrink-0 rounded-full bg-[#4a4124] px-2.5 py-1 text-[#F2E3B3] sm:inline">Host controls microphones</span>}
           {rs.locked && <span className="hidden shrink-0 rounded-full bg-white/10 px-2.5 py-1 sm:inline">🔒 Locked</span>}
           <span className="shrink-0 rounded-full bg-white/10 px-2.5 py-1 font-semibold">👥 {participants.length}</span>
@@ -423,8 +445,8 @@ export default function Meeting({ room, role, session, token, onSwitch }: Props)
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1 items-center md:items-stretch">
-        <div className="meeting-stage flex aspect-[4/3] w-full min-w-0 flex-none flex-col bg-[#111512] md:aspect-auto md:flex-1">
+      <div className="flex min-h-0 flex-1 items-stretch overflow-hidden">
+        <div className="meeting-stage flex h-full min-h-0 w-full min-w-0 flex-1 flex-col bg-[#0b0d0c] sm:bg-[#111512]">
           {lyricist ? (
             <div className="flex min-h-0 flex-1 flex-col gap-3 p-3 md:p-4">
               <div className="min-h-0 flex-1">
@@ -503,15 +525,15 @@ export default function Meeting({ room, role, session, token, onSwitch }: Props)
               <Whiteboard canClear={isAdmin} />
             ) : panel === "host" ? (
               <div className="space-y-5">
-                <div className="grid grid-cols-2 gap-2">
-                  <button className={menuItem} onClick={() => host("mute-all")}>🔇 Mute all</button>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <button className={menuItem} disabled={mutingAll} onClick={() => void muteEveryone()}>🔇 {mutingAll ? "Muting…" : "Mute all"}</button>
                   <button className={menuItem} onClick={() => setting({ locked: !rs.locked })}>{rs.locked ? "🔓 Unlock meeting" : "🔒 Lock meeting"}</button>
                   <button className={menuItem} onClick={() => setting({ waiting: !rs.waiting })}>{rs.waiting ? "Disable lobby" : "Enable lobby"}</button>
-                  <button className={menuItem} onClick={() => post("mics", { room, locked: !rs.mics_locked })}>{rs.mics_locked ? "Open microphones" : "Control microphones"}</button>
-                  <button className={`${menuItem} col-span-2 ${localRecording ? "bg-[#A32D2D]" : ""}`} onClick={() => localRecording ? stopLocalRecording() : void startLocalRecording()}>{localRecording ? "⏹ Save local recording" : "● Record locally (free)"}</button>
-                  <button className="col-span-2 flex w-full items-center gap-3 rounded-xl bg-[#6f281f] px-3 py-2.5 text-left text-sm font-semibold text-white hover:bg-[#8a3025]" onClick={() => { if (window.confirm("Suspend participant activity and lock the meeting?")) void Promise.all([setting({ locked: true, waiting: true }), post("mics", { room, locked: true }), host("mute-all")]); }}>⚠ Suspend participant activity</button>
+                  <button className={menuItem} onClick={() => post("mics", { room, locked: !rs.mics_locked })}>{rs.mics_locked ? "Allow everyone to unmute" : "Lock microphones"}</button>
+                  <button className={`${menuItem} ${localRecording ? "bg-[#A32D2D]" : ""} sm:col-span-2`} onClick={() => localRecording ? stopLocalRecording() : void startLocalRecording()}>{localRecording ? "⏹ Save local recording" : "● Record locally (free)"}</button>
+                  <button className="flex w-full items-center gap-3 rounded-xl bg-[#6f281f] px-3 py-2.5 text-left text-sm font-semibold text-white hover:bg-[#8a3025] sm:col-span-2" onClick={() => { if (window.confirm("Suspend participant activity and lock the meeting?")) void Promise.all([setting({ locked: true, waiting: true }), post("mics", { room, locked: true }), host("mute-all")]); }}>⚠ Suspend participant activity</button>
                   <button
-                    className={`${menuItem} col-span-2 bg-[#A32D2D] hover:bg-[#c43b3b]`}
+                    className={`${menuItem} bg-[#A32D2D] hover:bg-[#c43b3b] sm:col-span-2`}
                     onClick={() => {
                       if (window.confirm("End this meeting for everyone? All participants will be disconnected.")) {
                         void post("end", { room });
@@ -520,6 +542,7 @@ export default function Meeting({ room, role, session, token, onSwitch }: Props)
                   >
                     ☎ End meeting for everyone
                   </button>
+                  {hostNotice && <p className="rounded-xl bg-white/10 px-3 py-2 text-sm text-white sm:col-span-2" role="status">{hostNotice}</p>}
                 </div>
                 {queue.length > 0 && <div><p className="mb-2 font-semibold text-[#F2E3B3]">Waiting to join ({queue.length})</p><div className="space-y-2">{queue.map((q) => <div key={q.rid} className="flex items-center gap-2 rounded-xl bg-white/5 p-2"><span className="flex-1 truncate">{q.name}</span><button className="rounded-lg bg-[#1F4D3A] px-3 py-1.5 text-sm" onClick={() => admit(q.rid, true)}>Admit</button><button className="rounded-lg bg-[#A32D2D] px-3 py-1.5 text-sm" onClick={() => admit(q.rid, false)}>Deny</button></div>)}</div></div>}
               </div>
@@ -548,8 +571,8 @@ export default function Meeting({ room, role, session, token, onSwitch }: Props)
                   </li>
                 )}
                 {participants.map((p) => (
-                  <li key={p.identity} className="flex items-center gap-2">
-                    <span className="flex-1 truncate">
+                  <li key={p.identity} className="flex flex-wrap items-center gap-2">
+                    <span className="min-w-0 flex-1 basis-32 truncate">
                       {p.attributes?.hand === "1" && "✋ "}
                       {p.name || p.identity}
                       <span className="ml-1 text-xs text-[#7FC4A0]">
@@ -557,20 +580,20 @@ export default function Meeting({ room, role, session, token, onSwitch }: Props)
                       </span>
                     </span>
                     <button
-                      className={`rounded-lg px-2 py-1 text-xs ${pinnedIdentity === p.identity ? "bg-[#F2E3B3] text-[#161A18]" : "border border-white/20"}`}
+                      className={`rounded-lg px-2 py-1 text-xs ${pinnedIdentity === p.identity ? "srwc-choice-active" : "border border-white/20"}`}
                       onClick={() => setPinnedIdentity(pinnedIdentity === p.identity ? "" : p.identity)}
                     >
                       {pinnedIdentity === p.identity ? "Unpin" : "Pin"}
                     </button>
                     {isAdmin && (
                       <button
-                        className={`rounded-lg px-2 py-1 text-xs ${rs.spotlight === p.identity ? "bg-[#7FC4A0] text-[#161A18]" : "border border-white/20"}`}
+                        className={`rounded-lg px-2 py-1 text-xs ${rs.spotlight === p.identity ? "srwc-choice-active" : "border border-white/20"}`}
                         onClick={() => setting({ spotlight: rs.spotlight === p.identity ? "" : p.identity })}
                       >
                         {rs.spotlight === p.identity ? "Remove spotlight" : "Spotlight"}
                       </button>
                     )}
-                    {isAdmin && !p.isLocal && rs.mics_locked && !["admin", "pastor", "singer", "lyrics"].includes(roleOf(p)) && (
+                    {isAdmin && !p.isLocal && rs.mics_locked && (
                       <>
                         <button
                           className="rounded bg-[#1F4D3A] px-2 py-0.5 text-xs"
@@ -614,7 +637,21 @@ export default function Meeting({ room, role, session, token, onSwitch }: Props)
 
       {caption && <div className="pointer-events-none absolute inset-x-4 bottom-28 z-[55] flex justify-center" aria-live="polite"><p className="max-w-2xl rounded-xl bg-black/80 px-4 py-2 text-center text-base text-white shadow-xl"><strong>{caption.name}:</strong> {caption.text}</p></div>}
 
-      <footer className="relative z-50 flex min-h-20 items-center gap-2 border-t border-white/10 bg-[#171c19] px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 sm:px-3">
+      <footer className="relative z-50 flex min-h-20 shrink-0 items-center gap-1 border-t border-white/10 bg-[#0b0d0c] px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 sm:gap-2 sm:bg-[#171c19] sm:px-3">
+        <div className="grid w-full grid-cols-4 gap-1 md:hidden" aria-label="Meeting controls">
+          <button type="button" onClick={() => void localParticipant.setMicrophoneEnabled(!isMicrophoneEnabled)} className="flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl text-sm font-medium text-white active:bg-white/10" aria-pressed={isMicrophoneEnabled}>
+            <span className={`grid h-8 w-8 place-items-center rounded-full text-lg ${isMicrophoneEnabled ? "bg-white/10" : "bg-[#A32D2D]"}`} aria-hidden="true">{isMicrophoneEnabled ? "🎙" : "🔇"}</span><span>{isMicrophoneEnabled ? "Mute" : "Unmute"}</span>
+          </button>
+          <button type="button" onClick={() => void localParticipant.setCameraEnabled(!isCameraEnabled)} className="flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl text-sm font-medium text-white active:bg-white/10" aria-pressed={isCameraEnabled}>
+            <span className={`grid h-8 w-8 place-items-center rounded-full text-lg ${isCameraEnabled ? "bg-white/10" : "bg-[#A32D2D]"}`} aria-hidden="true">{isCameraEnabled ? "▣" : "▧"}</span><span>{isCameraEnabled ? "Stop video" : "Start video"}</span>
+          </button>
+          <button type="button" onClick={() => { setMoreOpen(!moreOpen); setReactionsOpen(false); }} className={`relative flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl text-sm font-medium ${moreOpen ? "bg-white/10 text-[#F2E3B3]" : "text-white"}`} aria-expanded={moreOpen}>
+            <span className="grid h-8 w-8 place-items-center rounded-full bg-white/10 text-xl" aria-hidden="true">•••</span><span>More</span>{isAdmin && queue.length > 0 && <span className="absolute right-2 top-1 grid h-5 min-w-5 place-items-center rounded-full bg-[#A32D2D] px-1 text-xs font-bold text-white">{queue.length}</span>}
+          </button>
+          <button type="button" onClick={() => room_.disconnect()} className="flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl text-sm font-semibold text-[#ff8d8d] active:bg-red-950/50" title="Leave meeting">
+            <span className="grid h-8 w-8 place-items-center rounded-full bg-[#A32D2D] text-lg text-white" aria-hidden="true">☎</span><span>Leave</span>
+          </button>
+        </div>
         {reactionsOpen && (
           <div className="absolute bottom-full left-1/2 z-[70] mb-3 w-[min(22rem,calc(100vw-1.5rem))] -translate-x-1/2 rounded-2xl border border-white/15 bg-[#242a27] p-2 text-white shadow-2xl" role="menu" aria-label="Church reactions">
             <p className="px-3 pb-2 pt-1 text-sm font-semibold text-neutral-300">Send a reaction</p>
@@ -639,36 +676,38 @@ export default function Meeting({ room, role, session, token, onSwitch }: Props)
           <p className="text-xs text-neutral-400">{participants.length} {t("online")}</p>
         </div>
 
-        <div className="min-w-0 flex-1 overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          <div className="flex w-max min-w-full items-center justify-start gap-2 lg:justify-center">
-        <div className="flex shrink-0 items-center gap-2">
-          <button className={`${controlButton} reaction-trigger shrink-0`} onClick={() => { setReactionsOpen(!reactionsOpen); setMoreOpen(false); }} aria-expanded={reactionsOpen} aria-haspopup="menu" title="Send a church reaction">🙌 <span className="hidden sm:inline">Reactions</span></button>
-          <ControlBar className="srwc-core-controls" variation="minimal" controls={{ chat: false, leave: false, screenShare: role !== "member" }} />
+        <div className="contents min-w-0 flex-1 overflow-visible md:block">
+          <div className="contents min-w-0 items-center justify-center gap-2 md:flex">
+        <div className="contents shrink-0 items-center gap-2 md:flex">
+          <button className={`${controlButton} reaction-trigger hidden shrink-0 md:inline-flex`} onClick={() => { setReactionsOpen(!reactionsOpen); setMoreOpen(false); }} aria-expanded={reactionsOpen} aria-haspopup="menu" title="Send a church reaction">🙌 <span>Reactions</span></button>
+          <div className="hidden md:block"><ControlBar className="srwc-core-controls" variation="minimal" controls={{ chat: false, leave: false, screenShare: role !== "member" }} /></div>
           <button className={`${controlButton} hidden md:inline-flex ${handUp ? activeControl : ""}`} onClick={toggleHand} title={handUp ? "Lower hand" : "Raise hand"}>
             ✋ <span className="hidden xl:inline">{handUp ? "Lower" : "Raise"}</span>
           </button>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="contents shrink-0 items-center gap-2 md:flex">
           <button className={`${controlButton} hidden md:inline-flex ${panel === "chat" ? activeControl : ""}`} onClick={() => togglePanel("chat")} title="Chat">💬 <span className="hidden lg:inline">Chat{chatMessages.length ? ` (${chatMessages.length})` : ""}</span></button>
           <button className={`${controlButton} hidden md:inline-flex ${panel === "people" ? activeControl : ""}`} onClick={() => togglePanel("people")} title="People">👥 <span className="hidden lg:inline">People</span></button>
           <button className={`${controlButton} hidden md:inline-flex ${panel === "bible" ? activeControl : ""}`} onClick={() => togglePanel("bible")} title="Bible">📖 <span className="hidden lg:inline">Bible</span></button>
           {isAdmin && <button className={`${controlButton} hidden md:inline-flex ${panel === "host" ? activeControl : ""}`} onClick={() => togglePanel("host")} title="Host controls">🛡 <span className="hidden xl:inline">Host</span>{queue.length > 0 && <span className="rounded-full bg-[#F2E3B3] px-1.5 text-xs text-[#161A18]">{queue.length}</span>}</button>}
           <div className="relative">
-            <button className={`${controlButton} ${moreOpen ? activeControl : ""}`} onClick={() => { setMoreOpen(!moreOpen); setReactionsOpen(false); }} aria-expanded={moreOpen} title="More options">••• <span className="hidden xl:inline">More</span></button>
+            <button className={`${controlButton} hidden md:inline-flex ${moreOpen ? activeControl : ""}`} onClick={() => { setMoreOpen(!moreOpen); setReactionsOpen(false); }} aria-expanded={moreOpen} title="Meeting menu">☰ <span>Menu</span></button>
             {moreOpen && (
               <div className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom))] right-2 z-[80] max-h-[65dvh] w-[min(16rem,calc(100vw-1rem))] overflow-y-auto rounded-2xl border border-white/10 bg-[#242a27] p-2 shadow-2xl sm:right-3">
                 <p className="px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wider text-neutral-400 md:hidden">Meeting</p>
+                <button className={`${menuItem} md:hidden`} onClick={() => { setMoreOpen(false); setReactionsOpen(true); }}>🙌 Reactions</button>
                 <button className={`${menuItem} md:hidden`} onClick={() => togglePanel("chat")}>💬 Chat{chatMessages.length ? ` (${chatMessages.length})` : ""}</button>
                 <button className={`${menuItem} md:hidden`} onClick={() => togglePanel("people")}>👥 People</button>
                 <button className={`${menuItem} md:hidden`} onClick={() => togglePanel("bible")}>📖 Bible</button>
                 <button className={`${menuItem} md:hidden`} onClick={() => togglePanel("whiteboard")}>✏️ Whiteboard</button>
                 <button className={`${menuItem} md:hidden`} onClick={() => { toggleHand(); setMoreOpen(false); }}>✋ {handUp ? "Lower hand" : "Raise hand"}</button>
                 {isAdmin && <button className={`${menuItem} md:hidden`} onClick={() => togglePanel("host")}>🛡 Host controls{queue.length ? ` (${queue.length})` : ""}</button>}
+                {role !== "member" && <button className={`${menuItem} md:hidden`} onClick={() => { void localParticipant.setScreenShareEnabled(!localParticipant.isScreenShareEnabled); setMoreOpen(false); }}>▣ {localParticipant.isScreenShareEnabled ? "Stop sharing" : "Share screen"}</button>}
                 <p className="px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wider text-neutral-400">Layout</p>
                 <div className="grid grid-cols-2 gap-1 px-1 pb-2">
                   {(["auto", "grid", "speaker", "sidebar"] as MeetingLayout[]).map((mode) => (
-                    <button key={mode} className={`rounded-lg px-2 py-2 text-sm font-medium capitalize ${layout === mode ? "bg-[#e8f4ed] text-[#1F4D3A]" : "bg-white/5 text-white hover:bg-white/10"}`} onClick={() => { setLayout(mode); setMoreOpen(false); }}>{mode}</button>
+                    <button key={mode} className={`rounded-lg px-2 py-2 text-sm font-medium capitalize ${layout === mode ? "srwc-control-active" : "bg-white/5 text-white hover:bg-white/10"}`} onClick={() => { setLayout(mode); setMoreOpen(false); }}>{mode}</button>
                   ))}
                 </div>
                 <p className="border-t border-white/10 px-3 pb-1 pt-3 text-xs font-semibold uppercase tracking-wider text-neutral-400">Devices</p>
@@ -691,7 +730,7 @@ export default function Meeting({ room, role, session, token, onSwitch }: Props)
               </div>
             )}
           </div>
-          <button type="button" onClick={() => room_.disconnect()} className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#A32D2D] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#c43b3b]" title="Leave meeting">☎ <span className="hidden lg:inline">Leave</span></button>
+          <button type="button" onClick={() => room_.disconnect()} className="hidden min-h-11 items-center justify-center rounded-full bg-[#A32D2D] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#c43b3b] md:inline-flex" title="Leave meeting">☎ <span className="hidden lg:inline">Leave</span></button>
         </div>
           </div>
         </div>

@@ -86,7 +86,7 @@ export function BiblePanel({ canShow }: { canShow: boolean }) {
             key={l}
             onClick={() => setLang(l)}
             className={`rounded-full border px-3 py-1 ${
-              lang === l ? "border-[#F2E3B3] bg-[#F2E3B3] text-[#161A18]" : "border-white/30"
+              lang === l ? "srwc-choice-active" : "border-white/30"
             }`}
           >
             {l === "en" ? "English" : l === "te" ? "తెలుగు" : "Both"}

@@ -163,7 +163,7 @@ export default function RoomShell({
   if (!choice) return <PreJoinCheck onJoin={setChoice} onCancel={onLeave} />;
 
   return (
-    <div className="h-[100svh] bg-[#161A18]" data-lk-theme="default">
+    <div className="h-[100dvh] w-full overflow-hidden bg-[#0b0d0c]" data-lk-theme="default">
       <LiveKitRoom
         key={cur.room}
         serverUrl={cur.url}

@@ -71,6 +71,17 @@ def initialize_database() -> None:
                 created_by INTEGER NOT NULL
             )"""
         )
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS room_states(
+                room TEXT PRIMARY KEY,
+                locked INTEGER NOT NULL DEFAULT 0,
+                waiting INTEGER NOT NULL DEFAULT 0,
+                recording INTEGER NOT NULL DEFAULT 0,
+                mics_locked INTEGER NOT NULL DEFAULT 0,
+                spotlight TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )"""
+        )
 
         user_columns = {
             row["name"] for row in connection.execute("PRAGMA table_info(users)").fetchall()

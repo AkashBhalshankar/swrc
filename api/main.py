@@ -11,6 +11,8 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from livekit import api
 from app.config import (
+    ALLOWED_ORIGINS,
+    ENVIRONMENT,
     LIVEKIT_API_KEY as LK_KEY,
     LIVEKIT_API_SECRET as LK_SECRET,
     LIVEKIT_URL as LK_URL,
@@ -147,15 +149,37 @@ def user_out(u: sqlite3.Row) -> dict:
 app = FastAPI(title="SRWC Meeting API")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=list(ALLOWED_ORIGINS),
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "geolocation=(), payment=(), usb=()"
+    if ENVIRONMENT == "production":
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    return response
+
+
 @app.get("/api/health")
 def health():
     return {"ok": True}
+
+
+@app.get("/api/health/ready")
+def ready():
+    try:
+        with db() as c:
+            c.execute("SELECT 1").fetchone()
+    except sqlite3.Error:
+        raise HTTPException(503, "Database unavailable")
+    return {"ok": True, "database": "ready", "environment": ENVIRONMENT}
 
 
 @app.post("/api/signup")
@@ -270,21 +294,48 @@ def room_info(room: str):
     return {"room": room}
 
 
-room_state: dict[str, dict] = {}  # room -> {"locked": bool, "waiting": bool}
+room_state: dict[str, dict] = {}  # local cache backed by SQLite
 pending: dict[str, dict] = {}  # request id -> waiting-room entry
 
 
 def state_of(room: str) -> dict:
-    return room_state.setdefault(
-        room,
-        {
-            "locked": False,
-            "waiting": False,
-            "recording": False,
-            "mics_locked": False,
-            "spotlight": "",
-        },
-    )
+    if room in room_state:
+        return room_state[room]
+    with db() as c:
+        row = c.execute("SELECT * FROM room_states WHERE room=?", (room,)).fetchone()
+    state = {
+        "locked": bool(row["locked"]) if row else False,
+        "waiting": bool(row["waiting"]) if row else False,
+        "recording": bool(row["recording"]) if row else False,
+        "mics_locked": bool(row["mics_locked"]) if row else False,
+        "spotlight": row["spotlight"] if row else "",
+    }
+    room_state[room] = state
+    return state
+
+
+def save_state(room: str, state: dict) -> None:
+    with db() as c:
+        c.execute(
+            """INSERT INTO room_states(
+                room,locked,waiting,recording,mics_locked,spotlight,updated_at
+            ) VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP)
+            ON CONFLICT(room) DO UPDATE SET
+                locked=excluded.locked, waiting=excluded.waiting,
+                recording=excluded.recording, mics_locked=excluded.mics_locked,
+                spotlight=excluded.spotlight, updated_at=CURRENT_TIMESTAMP""",
+            (
+                room, int(bool(state["locked"])), int(bool(state["waiting"])),
+                int(bool(state["recording"])), int(bool(state["mics_locked"])),
+                state.get("spotlight", ""),
+            ),
+        )
+
+
+def clear_state(room: str) -> None:
+    room_state.pop(room, None)
+    with db() as c:
+        c.execute("DELETE FROM room_states WHERE room=?", (room,))
 
 
 def ist_now() -> dt.datetime:
@@ -408,6 +459,7 @@ async def host_settings(req: SettingsReq, _: sqlite3.Row = Depends(admin_user)):
                     p["status"] = "admitted"
     if "spotlight" in req.model_fields_set:
         st["spotlight"] = req.spotlight or ""
+    save_state(req.room, st)
     lk = lk_client()
     try:
         await lk.room.update_room_metadata(
@@ -570,23 +622,33 @@ def lk_client() -> api.LiveKitAPI:
 
 
 @app.post("/api/host/mute-all")
-async def mute_all(req: HostReq, _: sqlite3.Row = Depends(admin_user)):
+async def mute_all(req: HostReq, admin: sqlite3.Row = Depends(admin_user)):
+    st = state_of(req.room)
+    st["mics_locked"] = True
+    save_state(req.room, st)
+    granted.pop(req.room, None)
     lk = lk_client()
+    muted = 0
     try:
         res = await lk.room.list_participants(api.ListParticipantsRequest(room=req.room))
         for p in res.participants:
-            if p.identity.split(":")[0] in ("admin", "pastor", "singer"):
+            # Keep the host speaking, but mute every other attendee—including staff.
+            if p.identity == f"admin:u{admin['id']}":
                 continue
-            for t in p.tracks:
-                if t.type == 0 and not t.muted:
-                    await lk.room.mute_published_track(
-                        api.MuteRoomTrackRequest(
-                            room=req.room, identity=p.identity, track_sid=t.sid, muted=True
-                        )
-                    )
+            await lk.room.update_participant(
+                api.UpdateParticipantRequest(
+                    room=req.room,
+                    identity=p.identity,
+                    permission=perm(False, p.identity.split(":")[0]),
+                )
+            )
+            muted += await mute_audio(lk, req.room, p)
+        await lk.room.update_room_metadata(
+            api.UpdateRoomMetadataRequest(room=req.room, metadata=json.dumps(st))
+        )
     finally:
         await lk.aclose()
-    return {"ok": True}
+    return {"ok": True, "muted": muted, "mics_locked": True}
 
 
 @app.post("/api/host/remove")
@@ -610,7 +672,7 @@ async def end_meeting(req: HostReq, _: sqlite3.Row = Depends(admin_user)):
         await lk.room.delete_room(api.DeleteRoomRequest(room=req.room))
     finally:
         await lk.aclose()
-    room_state.pop(req.room, None)
+    clear_state(req.room)
     granted.pop(req.room, None)
     return {"ok": True}
 
@@ -695,6 +757,7 @@ async def host_record(req: RecordReq, _: sqlite3.Row = Depends(admin_user)):
                 except Exception:
                     pass
             st["recording"] = False
+        save_state(req.room, st)
         try:
             await lk.room.update_room_metadata(
                 api.UpdateRoomMetadataRequest(room=req.room, metadata=json.dumps(st))
@@ -706,8 +769,10 @@ async def host_record(req: RecordReq, _: sqlite3.Row = Depends(admin_user)):
     return st
 
 
-def perm(mic: bool) -> api.ParticipantPermission:
-    src = [api.TrackSource.CAMERA, api.TrackSource.SCREEN_SHARE, api.TrackSource.SCREEN_SHARE_AUDIO]
+def perm(mic: bool, role: str = "member") -> api.ParticipantPermission:
+    src = [api.TrackSource.CAMERA]
+    if role in STAFF:
+        src.extend([api.TrackSource.SCREEN_SHARE, api.TrackSource.SCREEN_SHARE_AUDIO])
     if mic:
         src.append(api.TrackSource.MICROPHONE)
     return api.ParticipantPermission(
@@ -715,29 +780,35 @@ def perm(mic: bool) -> api.ParticipantPermission:
     )
 
 
-async def mute_audio(lk, room: str, p) -> None:
+async def mute_audio(lk, room: str, p) -> int:
+    muted = 0
     for t in p.tracks:
-        if t.type == 0 and not t.muted:
+        if t.type == api.TrackType.AUDIO and not t.muted:
             await lk.room.mute_published_track(
                 api.MuteRoomTrackRequest(room=room, identity=p.identity, track_sid=t.sid, muted=True)
             )
+            muted += 1
+    return muted
 
 
 @app.post("/api/host/mics")
-async def host_mics(req: MicsReq, _: sqlite3.Row = Depends(admin_user)):
+async def host_mics(req: MicsReq, admin: sqlite3.Row = Depends(admin_user)):
     st = state_of(req.room)
     st["mics_locked"] = req.locked
+    save_state(req.room, st)
     granted.pop(req.room, None)
     lk = lk_client()
     try:
         try:
             res = await lk.room.list_participants(api.ListParticipantsRequest(room=req.room))
             for p in res.participants:
-                if p.identity.split(":")[0] in STAFF:
+                if p.identity == f"admin:u{admin['id']}":
                     continue
                 await lk.room.update_participant(
                     api.UpdateParticipantRequest(
-                        room=req.room, identity=p.identity, permission=perm(not req.locked)
+                        room=req.room,
+                        identity=p.identity,
+                        permission=perm(not req.locked, p.identity.split(":")[0]),
                     )
                 )
                 if req.locked:
@@ -763,7 +834,7 @@ async def host_speak(req: SpeakReq, _: sqlite3.Row = Depends(admin_user)):
                 api.UpdateParticipantRequest(
                     room=req.room,
                     identity=req.identity,
-                    permission=perm(True),
+                    permission=perm(True, req.identity.split(":")[0]),
                     attributes={"hand": "0"},
                 )
             )
@@ -771,7 +842,9 @@ async def host_speak(req: SpeakReq, _: sqlite3.Row = Depends(admin_user)):
             g.discard(req.identity)
             await lk.room.update_participant(
                 api.UpdateParticipantRequest(
-                    room=req.room, identity=req.identity, permission=perm(False)
+                    room=req.room,
+                    identity=req.identity,
+                    permission=perm(False, req.identity.split(":")[0]),
                 )
             )
             res = await lk.room.list_participants(api.ListParticipantsRequest(room=req.room))

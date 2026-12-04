@@ -18,3 +18,7 @@ web/next-env.d.ts
 # LiveKit server binary (download per README)
 livekit/*.exe
 livekit/*.zip
+
+# separate repo (quickconnect) and its Pages workflow
+vcard/
+.github/workflows/deploy-vcard.yml
